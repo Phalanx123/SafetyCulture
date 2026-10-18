@@ -5,7 +5,7 @@ namespace SafetyCulture.Model.Folders
     public class FolderWithAncestor
     {
         [JsonPropertyName("folder")]
-        public Folder Folder { get; set; }
+        public Folder? Folder { get; set; }
 
         [JsonPropertyName("ancestors")]
         public List<Folder> Ancestors { get; set; } = [];

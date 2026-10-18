@@ -464,12 +464,81 @@ namespace SafetyCulture.Client
             return response.Data;
         }
 
-        public async Task<FoldersResponse> GetFoldersAsync(bool withAncestors = true)
+        /// <summary>The most folders SafetyCulture returns on one page of GET directory/v1/folders.</summary>
+        public const int FolderPageSize = 1500;
+
+        private const int MaxFolderPages = 100;
+
+        /// <summary>
+        /// Every folder in the organisation, read page by page. Without ancestors they are in
+        /// <see cref="FoldersResponse.Folders"/>; with ancestors in <see cref="FoldersResponse.FoldersWithAncestors"/>.
+        /// Throws <see cref="SafetyCultureRequestException"/> when a page cannot be read, so a failure never
+        /// reads as an organisation with no folders.
+        /// </summary>
+        public async Task<FoldersResponse> GetFoldersAsync(bool withAncestors = true, CancellationToken ct = default)
         {
-            var request = new RestRequest("directory/v1/folders");
-            request.AddParameter("with_ancestors", withAncestors);
-            var result = await Client.ExecuteAsync<FoldersResponse>(request);
-            return result.Data;
+            var all = new FoldersResponse();
+            string? pageToken = null;
+
+            for (var page = 0; page < MaxFolderPages; page++)
+            {
+                var request = new RestRequest("directory/v1/folders");
+                request.AddQueryParameter("with_ancestors", withAncestors ? "true" : "false");
+                request.AddQueryParameter("page_size", FolderPageSize);
+                if (!string.IsNullOrEmpty(pageToken))
+                    request.AddQueryParameter("page_token", pageToken);
+
+                var response = await Client.ExecuteAsync(request, ct);
+                var result = ReadSuccess<FoldersResponse>(response, "GET directory/v1/folders");
+
+                all.Folders.AddRange(result.Folders);
+                all.FoldersWithAncestors.AddRange(result.FoldersWithAncestors);
+                all.FoldersEnabled ??= result.FoldersEnabled;
+
+                if (string.IsNullOrEmpty(result.NextPageToken))
+                    return all;
+
+                if (result.NextPageToken == pageToken)
+                    throw new SafetyCultureRequestException(
+                        "SafetyCulture GET directory/v1/folders returned the same page token twice.",
+                        response.StatusCode, null);
+
+                pageToken = result.NextPageToken;
+            }
+
+            throw new SafetyCultureRequestException(
+                $"SafetyCulture GET directory/v1/folders still had more pages after {MaxFolderPages}.",
+                HttpStatusCode.OK, null);
+        }
+
+        /// <summary>
+        /// The body of a successful response, or a <see cref="SafetyCultureRequestException"/> carrying the
+        /// status and body of a failed one.
+        /// </summary>
+        private static T ReadSuccess<T>(RestResponse response, string operation) where T : class
+        {
+            if (!response.IsSuccessful)
+                throw new SafetyCultureRequestException(
+                    $"SafetyCulture {operation} returned {(int)response.StatusCode} ({response.StatusCode}).",
+                    response.StatusCode, response.Content, response.ErrorException);
+
+            if (string.IsNullOrWhiteSpace(response.Content))
+                throw new SafetyCultureRequestException(
+                    $"SafetyCulture {operation} returned {(int)response.StatusCode} with an empty body.",
+                    response.StatusCode, response.Content);
+
+            try
+            {
+                return JsonSerializer.Deserialize<T>(response.Content)
+                       ?? throw new SafetyCultureRequestException(
+                           $"SafetyCulture {operation} returned a null body.", response.StatusCode, response.Content);
+            }
+            catch (JsonException ex)
+            {
+                throw new SafetyCultureRequestException(
+                    $"SafetyCulture {operation} returned a body that could not be read.",
+                    response.StatusCode, response.Content, ex);
+            }
         }
 
         public async Task<FolderResponse> UpdateFolderAsync(Guid safetyCultureFolderID, string folderDescription)
@@ -1058,13 +1127,21 @@ namespace SafetyCulture.Client
             throw new Exception("Failed to get response set");
         }
 
-        public async Task<Guid?> CreateFolderAsync(CreateFolderRequest folder, CancellationToken ct)
+        /// <summary>
+        /// Creates a folder and returns its id. Throws <see cref="SafetyCultureRequestException"/>, carrying the
+        /// status and body, when SafetyCulture refuses it or answers without one.
+        /// </summary>
+        public async Task<Guid> CreateFolderAsync(CreateFolderRequest folder, CancellationToken ct)
         {
             var request = new RestRequest("directory/v1/folder", Method.Post);
             request.AddJsonBody(folder);
-            var safetyCultureResponse = await Client.ExecutePostAsync<FolderResponse>(request, ct);
+            var response = await Client.ExecuteAsync(request, ct);
 
-            return safetyCultureResponse.Data?.Folder.Id;
+            var created = ReadSuccess<FolderResponse>(response, "POST directory/v1/folder");
+            return created.Folder?.Id
+                   ?? throw new SafetyCultureRequestException(
+                       "SafetyCulture POST directory/v1/folder answered without a folder id.",
+                       response.StatusCode, response.Content);
         }
     }
 }

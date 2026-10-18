@@ -3,22 +3,25 @@
 namespace SafetyCulture.Model.Folders
 {
     /// <summary>
-    /// List of Folders
+    /// One page of GET directory/v1/folders. Without ancestors the folders come back flat under
+    /// <c>folders</c>; with ancestors they come back under <c>folders_with_ancestors</c> and <c>folders</c>
+    /// is empty. <see cref="SafetyCulture.Client.SafetyCultureClient.GetFoldersAsync"/> returns every page
+    /// merged into one response.
     /// </summary>
     public class FoldersResponse
     {
         [JsonPropertyName("folders")]
-        public List<FolderHeader> Folders { get; set; } = [];
+        public List<Folder> Folders { get; set; } = [];
 
         [JsonPropertyName("next_page_token")]
-        public string NextPageToken { get; set; } = string.Empty;
+        public string? NextPageToken { get; set; }
 
-        //[JsonPropertyName("folders_with_ancestors")]
-        //public List<FolderWithAncestor> FoldersWithAncestors { get; set; }
+        [JsonPropertyName("folders_with_ancestors")]
+        public List<FolderWithAncestor> FoldersWithAncestors { get; set; } = [];
 
         [JsonPropertyName("folders_enabled")]
         public bool? FoldersEnabled { get; set; }
-        
+
         [JsonPropertyName("folder_count")]
         public int? FolderCount { get; set; }
     }
@@ -29,21 +32,6 @@ namespace SafetyCulture.Model.Folders
     public class FolderResponse
     {
         [JsonPropertyName("folder")]
-        public Folder Folder { get; set; }
-    }
-
-    public class FolderHeader
-    {
-        [JsonPropertyName("folder")]
-        public Folder Folder { get; set; }
-
-        [JsonPropertyName("ancestors")]
-        public List<FolderWithAncestor> Ancestors { get; set; } = [];
-
-        [JsonPropertyName("members_count")]
-        public int? MembersCount { get; set; }
-
-        [JsonPropertyName("has_children")]
-        public bool? HasChildren { get; set; }
+        public Folder? Folder { get; set; }
     }
 }
