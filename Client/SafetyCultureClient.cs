@@ -8,6 +8,7 @@ using SafetyCulture.Model.Assets;
 using SafetyCulture.Model.Audits;
 using SafetyCulture.Model.DataFeeds;
 using SafetyCulture.Model.Folders;
+using SafetyCulture.Model.Groups;
 using SafetyCulture.Model.Incidents;
 using SafetyCulture.Model.Permissions;
 using SafetyCulture.Model.ResponseSets;
@@ -856,6 +857,140 @@ namespace SafetyCulture.Client
                 return true;
 
             return ErrorFrom(response, new JsonSerializerOptions());
+        }
+
+        /// <summary>
+        /// Every group in the organisation.
+        /// Endpoint: GET /groups
+        /// </summary>
+        public async Task<OneOf<List<MittiGroup>, ResponseError>> GetGroupsAsync(CancellationToken ct = default)
+        {
+            var response = await Client.ExecuteAsync(new RestRequest("/groups"), ct);
+            return ReadBody<ListGroupsResponse>(response, "Listing the groups failed")
+                .MapT0(result => result.Groups);
+        }
+
+        /// <summary>
+        /// The groups a user is in.
+        /// Endpoint: GET /accounts/organisation/v1/accounts/user/{user_id}/groups
+        /// </summary>
+        public async Task<OneOf<List<MittiUserGroup>, ResponseError>> GetUserGroupsAsync(string userId,
+            CancellationToken ct = default)
+        {
+            var request = new RestRequest(
+                $"/accounts/organisation/v1/accounts/user/{Uri.EscapeDataString(userId)}/groups");
+            var response = await Client.ExecuteAsync(request, ct);
+            return ReadBody<UserGroupsResponse>(response, "Reading the user's groups failed")
+                .MapT0(result => result.Groups);
+        }
+
+        /// <summary>
+        /// Adds a user who is already in the organisation to a group.
+        /// Endpoint: POST /groups/{group_id}/users/v2
+        /// </summary>
+        public async Task<OneOf<Success, ResponseError>> AddUserToGroupAsync(string groupId, string userId,
+            CancellationToken ct = default)
+        {
+            var request = new RestRequest($"/groups/{Uri.EscapeDataString(groupId)}/users/v2", Method.Post);
+            request.AddStringBody(JsonSerializer.Serialize(new AddUserToGroupRequest { UserId = userId }),
+                DataFormat.Json);
+
+            var response = await Client.ExecuteAsync(request, ct);
+            return response.IsSuccessful ? new Success() : ReadError(response, "Adding the user to the group failed");
+        }
+
+        /// <summary>
+        /// Takes a user out of a group.
+        /// Endpoint: DELETE /groups/{group_id}/users/{user_id}
+        /// </summary>
+        public async Task<OneOf<Success, ResponseError>> RemoveUserFromGroupAsync(string groupId, string userId,
+            CancellationToken ct = default)
+        {
+            var request = new RestRequest(
+                $"/groups/{Uri.EscapeDataString(groupId)}/users/{Uri.EscapeDataString(userId)}", Method.Delete);
+
+            var response = await Client.ExecuteAsync(request, ct);
+            return response.IsSuccessful
+                ? new Success()
+                : ReadError(response, "Taking the user out of the group failed");
+        }
+
+        /// <summary>
+        /// Makes a user a member of each folder (site, area or region). Returns each folder's status for the
+        /// user, e.g. <see cref="FolderMembershipStatus.Added"/>.
+        /// Endpoint: POST /directory/v1/users/folders/membership
+        /// </summary>
+        public async Task<OneOf<Dictionary<string, string?>, ResponseError>> AddUserToFoldersAsync(string userId,
+            IReadOnlyCollection<string> folderIds, CancellationToken ct = default)
+        {
+            var body = new AddUsersToFoldersRequest
+            {
+                Assignments = folderIds.Distinct().ToDictionary(id => id, _ => new FolderUserIds { UserIds = [userId] })
+            };
+
+            var request = new RestRequest("/directory/v1/users/folders/membership", Method.Post);
+            request.AddStringBody(JsonSerializer.Serialize(body), DataFormat.Json);
+
+            var response = await Client.ExecuteAsync(request, ct);
+            return ReadBody<AddUsersToFoldersResponse>(response, "Adding the user to the sites failed")
+                .MapT0(result => folderIds.Distinct().ToDictionary(
+                    id => id,
+                    id => result.Assignments.TryGetValue(id, out var assignment)
+                          && assignment.Users.TryGetValue(userId, out var status)
+                        ? status
+                        : null));
+        }
+
+        /// <summary>
+        /// Takes a user's direct membership of a folder away. Membership inherited from a parent folder stays.
+        /// Endpoint: DELETE /directory/v1/folder/{id}/users?user_ids=...
+        /// </summary>
+        public async Task<OneOf<Success, ResponseError>> RemoveUserFromFolderAsync(string folderId, string userId,
+            CancellationToken ct = default)
+        {
+            var request = new RestRequest($"/directory/v1/folder/{Uri.EscapeDataString(folderId)}/users",
+                Method.Delete);
+            request.AddQueryParameter("user_ids", userId);
+
+            var response = await Client.ExecuteAsync(request, ct);
+            return response.IsSuccessful
+                ? new Success()
+                : ReadError(response, "Taking the user off the site failed");
+        }
+
+        /// <summary>
+        /// The users who can see a folder: its members and the members of the folders above it.
+        /// Endpoint: GET /directory/v1/folder/{id}/users
+        /// </summary>
+        public async Task<OneOf<List<string>, ResponseError>> GetFolderUserIdsAsync(string folderId,
+            CancellationToken ct = default)
+        {
+            var request = new RestRequest($"/directory/v1/folder/{Uri.EscapeDataString(folderId)}/users");
+            var response = await Client.ExecuteAsync(request, ct);
+            return ReadBody<FolderUsersResponse>(response, "Reading the site's users failed")
+                .MapT0(result => result.UserIds);
+        }
+
+        private static OneOf<T, ResponseError> ReadBody<T>(RestResponse response, string action) where T : class
+        {
+            if (!response.IsSuccessful)
+                return ReadError(response, action);
+
+            if (string.IsNullOrWhiteSpace(response.Content))
+                return EmptyBodyError(response);
+
+            try
+            {
+                var body = JsonSerializer.Deserialize<T>(response.Content);
+                return body is null ? EmptyBodyError(response) : body;
+            }
+            catch (JsonException ex)
+            {
+                return new ResponseError
+                {
+                    Message = $"{action}: the answer could not be read ({ex.Message}). Content: {response.Content}"
+                };
+            }
         }
 
         private static ResponseError ErrorFrom(RestResponse response, JsonSerializerOptions jsonOptions)
