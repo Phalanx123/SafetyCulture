@@ -147,26 +147,49 @@ namespace SafetyCulture.Client
             return response.Data;
         }
 
+        /// <summary>
+        /// The web report link of an inspection. Never throws for an answer SafetyCulture gives: a refusal,
+        /// a rate limit, a timeout or a body without a url all come back as a <see cref="ResponseError"/>
+        /// naming the status, because the link is only a convenience in the emails and must never stop an
+        /// inspection being processed.
+        /// </summary>
         public async Task<OneOf<string, ResponseError>> GetInspectionWebReportLink(string auditID)
         {
             var request = new RestRequest($"/audits/{auditID}/web_report_link");
             var response = await Client.ExecuteGetAsync(request);
 
-            if (response is { IsSuccessful: true, Content: not null })
+            if (!response.IsSuccessful)
+            {
+                var error = ReadError(response, "Reading the inspection's web report link failed");
+                if (response.ErrorException is not null && string.IsNullOrWhiteSpace(response.Content))
+                    error.Message += $" {response.ErrorException.GetType().Name}: {response.ErrorMessage}";
+                return error;
+            }
+
+            if (string.IsNullOrWhiteSpace(response.Content))
+                return EmptyBodyError(response);
+
+            try
             {
                 using var jsonDoc = JsonDocument.Parse(response.Content);
-                if (jsonDoc.RootElement.TryGetProperty("url", out var urlElement) &&
-                    urlElement.GetString() is { } url)
+                if (jsonDoc.RootElement.ValueKind == JsonValueKind.Object &&
+                    jsonDoc.RootElement.TryGetProperty("url", out var urlElement) &&
+                    urlElement.ValueKind == JsonValueKind.String &&
+                    urlElement.GetString() is { Length: > 0 } url)
                 {
                     return url;
                 }
-
-                // Attempt to deserialize the content into a ResponseError object
-                var errorResponse = JsonSerializer.Deserialize<ResponseError>(response.Content);
-                return errorResponse;
+            }
+            catch (JsonException)
+            {
+                // Reported below with the body.
             }
 
-            throw new InvalidOperationException();
+            return new ResponseError
+            {
+                Code = (int)response.StatusCode,
+                Message = $"SafetyCulture answered the web report link request without a url. Content: {response.Content}"
+            };
         }
 
         /// <summary>
